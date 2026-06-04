@@ -254,7 +254,8 @@ public sealed class ScreenSaverForm : Form
 
         float targetX   = margin + _rng.NextSingle() * Math.Max(1f, cx - margin * 2f);
         float targetY   = margin + _rng.NextSingle() * Math.Max(1f, cy - margin * 2f);
-        float targetRot = (_rng.NextSingle() - 0.5f) * 28f;
+        // Landing angle: gentle tilt only — never sideways or upside-down
+        float targetRot = (_rng.NextSingle() - 0.5f) * 20f;   // –10 ° … +10 °
 
         float startX, startY;
         float extra = halfDiag + 60f;
@@ -265,19 +266,20 @@ public sealed class ScreenSaverForm : Form
             case 2:  startX = _rng.NextSingle() * cx; startY = cy + extra; break;      // bottom
             default: startX = -extra; startY = _rng.NextSingle() * cy; break;          // left
         }
-        float startRot = (_rng.NextSingle() - 0.5f) * 120f;
+        // Gentle initial tilt — photo drifts in rather than wildly tumbling
+        float startRot = (_rng.NextSingle() - 0.5f) * 30f;    // –15 ° … +15 °
 
         return new PhotoCard
         {
             Photo          = photo,
             X              = startX,    Y              = startY,
-            Rotation       = startRot,  Scale          = 0.4f,
+            Rotation       = startRot,  Scale          = 0.65f,
             StartX         = startX,    StartY         = startY,
             StartRotation  = startRot,
             TargetX        = targetX,   TargetY        = targetY,
             TargetRotation = targetRot,
             LaunchTime     = DateTime.Now,
-            FlightDuration = 0.65 + _rng.NextDouble() * 0.5,
+            FlightDuration = 2.2 + _rng.NextDouble() * 1.6,   // 2.2 – 3.8 s
             ZOrder         = z,
         };
     }
@@ -321,14 +323,14 @@ public sealed class ScreenSaverForm : Form
 
         foreach (var card in _cards.Where(c => c.State == CardState.Flying))
         {
-            float t = Math.Clamp((float)((now - card.LaunchTime).TotalSeconds / card.FlightDuration), 0f, 1f);
-            float posT = EaseOutExpo(t);
-            float rotT = EaseOutBack(t);
+            float t    = Math.Clamp((float)((now - card.LaunchTime).TotalSeconds / card.FlightDuration), 0f, 1f);
+            float posT = EaseOutCubic(t);   // smooth deceleration into landing
+            float rotT = EaseOutSine(t);    // silky rotation settle, no overshoot
 
-            card.X        = Lerp(card.StartX,        card.TargetX,        posT);
-            card.Y        = Lerp(card.StartY,         card.TargetY,        posT);
-            card.Rotation = Lerp(card.StartRotation,  card.TargetRotation, rotT);
-            card.Scale    = Lerp(0.4f, 1f,                                 posT);
+            card.X        = Lerp(card.StartX,       card.TargetX,        posT);
+            card.Y        = Lerp(card.StartY,        card.TargetY,        posT);
+            card.Rotation = Lerp(card.StartRotation, card.TargetRotation, rotT);
+            card.Scale    = Lerp(0.65f, 1f,                               posT);
 
             if (t >= 1f) card.State = CardState.Resting;
         }
@@ -392,16 +394,11 @@ public sealed class ScreenSaverForm : Form
 
     // ── Easing helpers ────────────────────────────────────────────────────────
 
-    // Decelerates sharply toward the end — good for the "landing" position
-    private static float EaseOutExpo(float t) =>
-        t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t);
+    // Gradual deceleration — photo slows naturally as it lands
+    private static float EaseOutCubic(float t) => 1f - MathF.Pow(1f - t, 3f);
 
-    // Slight overshoot then settles — gives the rotation a satisfying spring snap
-    private static float EaseOutBack(float t)
-    {
-        const float c1 = 1.70158f, c3 = c1 + 1f;
-        return 1f + c3 * MathF.Pow(t - 1f, 3f) + c1 * MathF.Pow(t - 1f, 2f);
-    }
+    // Smooth sine curve — rotation settles with zero overshoot
+    private static float EaseOutSine(float t) => MathF.Sin(t * MathF.PI / 2f);
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 }
