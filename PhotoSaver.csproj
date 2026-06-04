@@ -10,4 +10,7 @@
     <Platforms>x64;x86;AnyCPU</Platforms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp.Views.WindowsForms" Version="2.88.7" />
+  </ItemGroup>
 </Project>

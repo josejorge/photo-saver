@@ -1,5 +1,5 @@
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
+using SkiaSharp;
+using SkiaSharp.Views.Desktop;
 using System.Runtime.InteropServices;
 
 namespace PhotoSaver;
@@ -17,20 +17,25 @@ public sealed class ScreenSaverForm : Form
     private const int WS_CHILD  = 0x40000000;
     #endregion
 
-    // Polaroid card layout (logical pixels before card scale is applied)
+    // Polaroid card layout
     private const float BorderSide   = 14f;
     private const float BorderTop    = 14f;
     private const float BorderBottom = 52f;
-    private const float MaxPhotoFrac = 0.38f;  // photo long-side as fraction of shorter screen dim
+    private const float MaxPhotoFrac = 0.38f;
     private const float ShadowOff    = 9f;
-    private const int   ShadowAlpha  = 90;
-    private const int   TickMs       = 16;      // ~60 fps render tick
+    private const byte  ShadowAlpha  = 90;
+    private const int   TickMs       = 16;   // ~60 fps timer
+
+    private static readonly SKColor BgColor = new(18, 18, 18);
 
     private readonly Random _rng = new();
     private readonly List<PhotoCard> _cards  = new();
-    private readonly List<Bitmap>   _photos = new();
+    private readonly List<SKBitmap>  _photos = new();
     private readonly System.Windows.Forms.Timer _renderTimer;
     private readonly System.Windows.Forms.Timer _launchTimer;
+
+    // SkiaSharp GPU surface — replaces the GDI+ OnPaint path
+    private readonly SKGLControl _gl;
 
     private readonly bool   _preview;
     private readonly IntPtr _previewHwnd;
@@ -39,16 +44,16 @@ public sealed class ScreenSaverForm : Form
     private bool     _mouseTracked;
     private int      _nextIdx;
     private DateTime _startTime;
-    private bool     _loadingComplete;   // set when LoadPhotosAsync finishes adding files
+    private bool     _loadingComplete;
     private string?  _errorMessage;
-
-    // Ignore input for the first second so the launch double-click doesn't close us immediately
-    private bool ReadyToExit => !_preview && (DateTime.Now - _startTime).TotalSeconds > 1.0;
 
     private enum Stage { Loading, Running, Clearing }
     private Stage    _stage = Stage.Loading;
     private DateTime _clearStart;
     private const double ClearSecs = 1.5;
+
+    // Ignore input for the first second so the launch double-click doesn't close us
+    private bool ReadyToExit => !_preview && (DateTime.Now - _startTime).TotalSeconds > 1.0;
 
     // ── Constructors ──────────────────────────────────────────────────────────
 
@@ -59,8 +64,8 @@ public sealed class ScreenSaverForm : Form
         _preview     = previewHwnd != IntPtr.Zero;
         _previewHwnd = previewHwnd;
 
-        DoubleBuffered = true;
-        BackColor      = Color.FromArgb(18, 18, 18);
+        BackColor  = Color.FromArgb(18, 18, 18);
+        KeyPreview = true;   // form receives keys even when _gl has focus
 
         if (!_preview)
         {
@@ -68,6 +73,14 @@ public sealed class ScreenSaverForm : Form
             WindowState     = FormWindowState.Maximized;
             TopMost         = true;
         }
+
+        // GPU-accelerated SkiaSharp surface (OpenGL back-end)
+        _gl = new SKGLControl { Dock = DockStyle.Fill, BackColor = Color.Black };
+        _gl.PaintSurface += OnPaintSurface;
+        _gl.MouseMove    += (_, e) => HandleMouseMove(e.Location);
+        _gl.MouseClick   += (_, _) => { if (ReadyToExit) Close(); };
+        _gl.KeyDown      += (_, _) => { if (ReadyToExit) Close(); };
+        Controls.Add(_gl);
 
         _renderTimer = new System.Windows.Forms.Timer { Interval = TickMs };
         _renderTimer.Tick += OnTick;
@@ -93,49 +106,14 @@ public sealed class ScreenSaverForm : Form
         if (!_preview) Cursor.Hide();
         _startTime = DateTime.Now;
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
-        _renderTimer.Start();   // start immediately so the UI always refreshes
+        _renderTimer.Start();
         _ = LoadPhotosAsync();
     }
 
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        base.OnPaint(e);
-        var g = e.Graphics;
-        g.SmoothingMode     = SmoothingMode.AntiAlias;
-        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-
-        if (_stage == Stage.Loading)
-        {
-            DrawMessage(g, "Loading photos…");
-            return;
-        }
-
-        if (_errorMessage != null)
-        {
-            DrawMessage(g, $"Error: {_errorMessage}");
-            return;
-        }
-
-        if (_photos.Count == 0)
-        {
-            DrawMessage(g, "No JPG photos found in the configured folder.\n\nRun   PhotoSaver.scr /c   to choose a folder.");
-            return;
-        }
-
-        foreach (var card in _cards.OrderBy(c => c.ZOrder))
-            DrawCard(g, card);
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (!ReadyToExit) return;
-        if (!_mouseTracked) { _lastMouse = e.Location; _mouseTracked = true; return; }
-        if (Math.Abs(e.X - _lastMouse.X) > 3 || Math.Abs(e.Y - _lastMouse.Y) > 3) Close();
-    }
-
+    // Fallback input handlers on the form itself
+    protected override void OnMouseMove(MouseEventArgs e)  { base.OnMouseMove(e);  HandleMouseMove(e.Location); }
     protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (ReadyToExit) Close(); }
-    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);      if (ReadyToExit) Close(); }
+    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);    if (ReadyToExit) Close(); }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
@@ -164,13 +142,10 @@ public sealed class ScreenSaverForm : Form
                     .ToArray();
             }
 
-            // Compute display cap — photos resize to at most this many pixels on their long side
             int maxPx = (int)(Math.Min(ClientSize.Width, ClientSize.Height) * MaxPhotoFrac);
             maxPx = Math.Max(maxPx, 80);
 
-            // Load each photo on a background thread and feed it to the animation immediately.
-            // This means the animation starts after the very first photo loads rather than waiting
-            // for the entire folder to finish.
+            // Load photos one at a time so animation starts on first decode
             foreach (var path in files)
             {
                 if (IsDisposed) return;
@@ -178,7 +153,7 @@ public sealed class ScreenSaverForm : Form
                 var bmp = await Task.Run(() => DecodeBitmap(path, maxPx));
                 if (bmp == null) continue;
 
-                _photos.Add(bmp);   // UI thread — no lock needed
+                _photos.Add(bmp);
 
                 if (_stage == Stage.Loading)
                 {
@@ -189,10 +164,7 @@ public sealed class ScreenSaverForm : Form
             }
 
             _loadingComplete = true;
-
-            // Folder was empty or every file failed to decode
-            if (_stage == Stage.Loading)
-                _stage = Stage.Running;
+            if (_stage == Stage.Loading) _stage = Stage.Running;
         }
         catch (Exception ex)
         {
@@ -202,19 +174,17 @@ public sealed class ScreenSaverForm : Form
         }
     }
 
-    private static Bitmap? DecodeBitmap(string path, int maxPx)
+    private static SKBitmap? DecodeBitmap(string path, int maxPx)
     {
         try
         {
-            using var src = new Bitmap(path);
-            float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
-            int w = Math.Max(1, (int)(src.Width  * s));
-            int h = Math.Max(1, (int)(src.Height * s));
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            using var g = Graphics.FromImage(bmp);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.DrawImage(src, 0, 0, w, h);
-            return bmp;
+            using var original = SKBitmap.Decode(path);
+            if (original == null) return null;
+
+            float s = Math.Min((float)maxPx / original.Width, (float)maxPx / original.Height);
+            int   w = Math.Max(1, (int)(original.Width  * s));
+            int   h = Math.Max(1, (int)(original.Height * s));
+            return original.Resize(new SKImageInfo(w, h), SKFilterQuality.High);
         }
         catch { return null; }
     }
@@ -233,7 +203,6 @@ public sealed class ScreenSaverForm : Form
 
         if (_nextIdx >= _photos.Count)
         {
-            // Don't clear while the loader is still adding photos — just wait
             if (_loadingComplete) BeginClear();
             return;
         }
@@ -242,7 +211,7 @@ public sealed class ScreenSaverForm : Form
         _nextIdx++;
     }
 
-    private PhotoCard MakeCard(Bitmap photo, int z)
+    private PhotoCard MakeCard(SKBitmap photo, int z)
     {
         float cardW    = photo.Width  + BorderSide * 2;
         float cardH    = photo.Height + BorderTop + BorderBottom;
@@ -254,19 +223,17 @@ public sealed class ScreenSaverForm : Form
 
         float targetX   = margin + _rng.NextSingle() * Math.Max(1f, cx - margin * 2f);
         float targetY   = margin + _rng.NextSingle() * Math.Max(1f, cy - margin * 2f);
-        // Landing angle: gentle tilt only — never sideways or upside-down
         float targetRot = (_rng.NextSingle() - 0.5f) * 20f;   // –10 ° … +10 °
 
         float startX, startY;
         float extra = halfDiag + 60f;
         switch (_rng.Next(4))
         {
-            case 0:  startX = _rng.NextSingle() * cx; startY = -extra; break;          // top
-            case 1:  startX = cx + extra; startY = _rng.NextSingle() * cy; break;      // right
-            case 2:  startX = _rng.NextSingle() * cx; startY = cy + extra; break;      // bottom
-            default: startX = -extra; startY = _rng.NextSingle() * cy; break;          // left
+            case 0:  startX = _rng.NextSingle() * cx; startY = -extra; break;
+            case 1:  startX = cx + extra; startY = _rng.NextSingle() * cy; break;
+            case 2:  startX = _rng.NextSingle() * cx; startY = cy + extra; break;
+            default: startX = -extra; startY = _rng.NextSingle() * cy; break;
         }
-        // Gentle initial tilt — photo drifts in rather than wildly tumbling
         float startRot = (_rng.NextSingle() - 0.5f) * 30f;    // –15 ° … +15 °
 
         return new PhotoCard
@@ -305,7 +272,7 @@ public sealed class ScreenSaverForm : Form
         LaunchNext();
     }
 
-    // ── Tick (UI thread, ~60 fps) ─────────────────────────────────────────────
+    // ── Tick (~60 fps, UI thread) ──────────────────────────────────────────────
 
     private void OnTick(object? sender, EventArgs e)
     {
@@ -317,15 +284,15 @@ public sealed class ScreenSaverForm : Form
             float a = Math.Max(0f, 1f - p);
             foreach (var c in _cards) c.Alpha = a;
             if (p >= 1f) Reset();
-            Invalidate();
+            _gl.Invalidate();
             return;
         }
 
         foreach (var card in _cards.Where(c => c.State == CardState.Flying))
         {
             float t    = Math.Clamp((float)((now - card.LaunchTime).TotalSeconds / card.FlightDuration), 0f, 1f);
-            float posT = EaseOutCubic(t);   // smooth deceleration into landing
-            float rotT = EaseOutSine(t);    // silky rotation settle, no overshoot
+            float posT = EaseOutCubic(t);
+            float rotT = EaseOutSine(t);
 
             card.X        = Lerp(card.StartX,       card.TargetX,        posT);
             card.Y        = Lerp(card.StartY,        card.TargetY,        posT);
@@ -335,70 +302,114 @@ public sealed class ScreenSaverForm : Form
             if (t >= 1f) card.State = CardState.Resting;
         }
 
-        Invalidate();
+        _gl.Invalidate();
     }
 
-    // ── Rendering ─────────────────────────────────────────────────────────────
+    // ── Rendering — GPU via SkiaSharp / OpenGL ────────────────────────────────
 
-    private void DrawCard(Graphics g, PhotoCard card)
+    private void OnPaintSurface(object? sender, SKPaintGLSurfaceEventArgs e)
+    {
+        var canvas = e.Surface.Canvas;
+        canvas.Clear(BgColor);
+
+        if (_stage == Stage.Loading)
+        {
+            DrawMessage(canvas, e.BackendRenderTarget.Width, e.BackendRenderTarget.Height, "Loading photos…");
+            return;
+        }
+
+        if (_errorMessage != null)
+        {
+            DrawMessage(canvas, e.BackendRenderTarget.Width, e.BackendRenderTarget.Height,
+                $"Could not load photos:\n{_errorMessage}");
+            return;
+        }
+
+        if (_photos.Count == 0)
+        {
+            DrawMessage(canvas, e.BackendRenderTarget.Width, e.BackendRenderTarget.Height,
+                "No JPG photos found in the configured folder.\n\nRun   PhotoSaver.scr /c   to choose a folder.");
+            return;
+        }
+
+        foreach (var card in _cards.OrderBy(c => c.ZOrder))
+            DrawCard(canvas, card);
+    }
+
+    private static void DrawCard(SKCanvas canvas, PhotoCard card)
     {
         if (card.Alpha <= 0.01f) return;
 
         int pw = card.Photo.Width;
         int ph = card.Photo.Height;
-
         float cardW = pw + BorderSide * 2;
         float cardH = ph + BorderTop + BorderBottom;
+        byte  alpha = (byte)(255 * card.Alpha);
 
-        var saved = g.Save();
-        g.TranslateTransform(card.X, card.Y);
-        g.RotateTransform(card.Rotation);
-        g.ScaleTransform(card.Scale, card.Scale);
+        canvas.Save();
+        canvas.Translate(card.X, card.Y);
+        canvas.RotateDegrees(card.Rotation);
+        canvas.Scale(card.Scale);
 
         // Drop shadow
-        using (var sb = new SolidBrush(Color.FromArgb((int)(ShadowAlpha * card.Alpha), 0, 0, 0)))
-            g.FillRectangle(sb, -cardW / 2f + ShadowOff, -cardH / 2f + ShadowOff, cardW, cardH);
+        using (var p = new SKPaint { Color = new SKColor(0, 0, 0, (byte)(ShadowAlpha * card.Alpha)) })
+            canvas.DrawRect(-cardW / 2f + ShadowOff, -cardH / 2f + ShadowOff, cardW, cardH, p);
 
-        // Polaroid body — slightly warm white
-        using (var pb = new SolidBrush(Color.FromArgb((int)(255 * card.Alpha), 252, 250, 244)))
-            g.FillRectangle(pb, -cardW / 2f, -cardH / 2f, cardW, cardH);
+        // Polaroid body — warm off-white
+        using (var p = new SKPaint { Color = new SKColor(252, 250, 244, alpha) })
+            canvas.DrawRect(-cardW / 2f, -cardH / 2f, cardW, cardH, p);
 
-        // Photo centered within polaroid; the bottom border is larger (classic polaroid)
+        // Photo — vertically offset to account for the asymmetric bottom margin
         float photoX = -pw / 2f;
         float photoY = -ph / 2f - (BorderBottom - BorderTop) / 2f;
 
-        if (card.Alpha < 0.99f)
+        using var photoPaint = new SKPaint
         {
-            var cm = new ColorMatrix { Matrix33 = card.Alpha };
-            using var ia = new ImageAttributes();
-            ia.SetColorMatrix(cm);
-            g.DrawImage(card.Photo,
-                new Rectangle((int)photoX, (int)photoY, pw, ph),
-                0, 0, pw, ph, GraphicsUnit.Pixel, ia);
-        }
-        else
-        {
-            g.DrawImage(card.Photo, photoX, photoY, pw, ph);
-        }
+            Color         = SKColors.White.WithAlpha(alpha),
+            FilterQuality = SKFilterQuality.Medium,
+        };
+        canvas.DrawBitmap(card.Photo,
+            new SKRect(photoX, photoY, photoX + pw, photoY + ph),
+            photoPaint);
 
-        g.Restore(saved);
+        canvas.Restore();
     }
 
-    private void DrawMessage(Graphics g, string text)
+    private static void DrawMessage(SKCanvas canvas, int w, int h, string text)
     {
-        using var font  = new Font("Segoe UI", 14f, FontStyle.Regular, GraphicsUnit.Point);
-        using var brush = new SolidBrush(Color.FromArgb(160, 255, 255, 255));
-        var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(text, font, brush, (RectangleF)ClientRectangle, sf);
+        using var paint = new SKPaint
+        {
+            Color       = new SKColor(255, 255, 255, 150),
+            TextSize    = 26f,
+            IsAntialias = true,
+            TextAlign   = SKTextAlign.Center,
+        };
+
+        string[] lines = text.Split('\n');
+        float lineH  = paint.TextSize * 1.65f;
+        float totalH = lines.Length * lineH;
+        float cx = w / 2f;
+        float y  = (h - totalH) / 2f + paint.TextSize;
+
+        foreach (var line in lines)
+        {
+            canvas.DrawText(line.Trim(), cx, y, paint);
+            y += lineH;
+        }
+    }
+
+    // ── Input ─────────────────────────────────────────────────────────────────
+
+    private void HandleMouseMove(Point p)
+    {
+        if (!ReadyToExit) return;
+        if (!_mouseTracked) { _lastMouse = p; _mouseTracked = true; return; }
+        if (Math.Abs(p.X - _lastMouse.X) > 3 || Math.Abs(p.Y - _lastMouse.Y) > 3) Close();
     }
 
     // ── Easing helpers ────────────────────────────────────────────────────────
 
-    // Gradual deceleration — photo slows naturally as it lands
     private static float EaseOutCubic(float t) => 1f - MathF.Pow(1f - t, 3f);
-
-    // Smooth sine curve — rotation settles with zero overshoot
-    private static float EaseOutSine(float t) => MathF.Sin(t * MathF.PI / 2f);
-
+    private static float EaseOutSine(float t)  => MathF.Sin(t * MathF.PI / 2f);
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 }

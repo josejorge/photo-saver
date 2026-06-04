@@ -1,4 +1,4 @@
-using System.Drawing;
+using SkiaSharp;
 
 namespace PhotoSaver;
 
@@ -6,7 +6,7 @@ public enum CardState { Flying, Resting }
 
 public sealed class PhotoCard
 {
-    public Bitmap Photo { get; init; } = null!;
+    public SKBitmap Photo { get; init; } = null!;
 
     // Current animated state
     public float X        { get; set; }
