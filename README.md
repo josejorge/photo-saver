@@ -2,99 +2,126 @@
 
 A Windows screensaver that tosses your JPG photos onto the screen like printed polaroids being thrown one by one.
 
-Each photo flies in from a random screen edge, tumbles through the air with a natural spin, and settles at a slight angle — building up like a scattered pile of prints. After all photos are shown the screen fades out and the cycle restarts in a new random order.
+Each photo flies in from a random screen edge, tumbles gently through the air, and settles at a slight angle — building up like a scattered pile of prints on a dark surface. After all photos are shown the screen fades and the cycle restarts in a new random order.
+
+---
 
 ## Features
 
-- Polaroid-style cards with warm white border, asymmetric bottom margin, and drop shadow
-- Smooth physics-inspired animation: `EaseOutExpo` for flight path, `EaseOutBack` for rotation snap
-- Configurable photo folder, launch interval, and max photos on screen
-- Reads all `.jpg` / `.jpeg` files in the selected folder (shuffled each cycle)
-- Preview mode works inside the Windows Screen Saver Settings dialog
-- Mouse move, click, or any key exits the screensaver
+- **Polaroid cards** — warm white border, asymmetric bottom margin, drop shadow
+- **Smooth GPU animation** — powered by SkiaSharp + OpenGL (60 fps); rotation, scale, and position all eased via `EaseOutCubic` / `EaseOutSine`
+- **EXIF-aware loading** — portrait and rotated photos are corrected automatically; no upside-down surprises
+- **Multi-monitor support** — choose "All monitors" or "Primary only"; any input on any screen closes all of them cleanly
+- **Configurable** — photo folder, seconds between photos, max photos on screen, monitor mode
+- **Self-contained** — ships as a single `.scr` file with no external runtime requirement
+
+---
 
 ## Requirements
 
 - Windows 10 / 11
-- [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) — **or** use the self-contained publish below (no runtime required on the target machine)
+- A GPU that supports OpenGL (every PC from the last 10+ years qualifies)
+- The published `.scr` already includes the .NET 8 runtime and Skia native library — nothing to install
 
-## Building
+---
+
+## Building from source
+
+You need the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
 
 ```powershell
+# Development build (not installable, but fast to iterate)
 dotnet build -c Release
-```
 
-The compiled `PhotoSaver.exe` lives in `bin\Release\net8.0-windows\`.
-
-## Installing as a Screensaver
-
-### Option A — Self-contained (recommended, no .NET runtime needed)
-
-```powershell
+# Self-contained publish → the actual installable .scr
 dotnet publish -c Release -r win-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:PublishSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true `
     -o .\publish
+
+# Rename to .scr
+Copy-Item .\publish\PhotoSaver.exe .\PhotoSaver.scr
 ```
 
-Then:
+---
 
-1. Rename `publish\PhotoSaver.exe` → `PhotoSaver.scr`
-2. Copy `PhotoSaver.scr` to `C:\Windows\System32\`
-3. Right-click the file → **Install**
+## Installing the screensaver
 
-### Option B — Requires .NET 8 Desktop Runtime installed
+### Quick install
+
+1. Right-click `PhotoSaver.scr` → **Install**  
+2. It will appear in **Settings → Personalization → Lock screen → Screen saver settings**
+
+### Manual install (system-wide)
 
 ```powershell
-dotnet build -c Release -o .\bin\out
+Copy-Item .\PhotoSaver.scr C:\Windows\System32\PhotoSaver.scr
 ```
 
-1. Rename `bin\out\PhotoSaver.exe` → `PhotoSaver.scr`
-2. Copy to `C:\Windows\System32\`
-3. Right-click → **Install**
+Then select it in Screen Saver Settings.
 
-### Activating
-
-Open **Settings → Personalization → Lock screen → Screen saver settings** and select **PhotoSaver** from the dropdown.
+---
 
 ## Configuration
 
-Click **Settings** inside the Screen Saver Settings dialog, or run:
+Open the settings dialog via:
 
 ```
 PhotoSaver.scr /c
 ```
 
+Or click **Settings** in the Windows Screen Saver Settings dialog.
+
 | Setting | Description | Default |
-|---------|-------------|---------|
-| Photos folder | Folder containing your `.jpg` files | My Pictures |
-| Seconds per photo | Gap between each photo being thrown | 3 s |
-| Max photos on screen | How many cards accumulate before the screen resets | 8 |
+|---|---|---|
+| Photos folder | Directory containing `.jpg` / `.jpeg` files | My Pictures |
+| Seconds between photos | Pause before the next photo flies in | 3 s |
+| Max photos on screen | Cards accumulate until this limit, then the screen fades and resets | 8 |
+| Display monitors | All active monitors, or primary only | All |
 
 Settings are stored in the Windows registry under `HKCU\SOFTWARE\PhotoSaver`.
 
-## Screensaver Arguments
+---
 
-Windows passes one of these arguments to the screensaver executable:
+## Screensaver arguments
 
 | Argument | Behaviour |
-|----------|-----------|
+|---|---|
 | `/s` | Start fullscreen screensaver |
-| `/c` | Open the configuration dialog |
+| `/c` | Open configuration dialog |
 | `/p HWND` | Render into the preview thumbnail |
 
-## Project Structure
+---
+
+## Project structure
 
 ```
 PhotoSaver/
-├── Program.cs          — Entry point; routes /s /c /p arguments
-├── ScreenSaverForm.cs  — Animation engine and rendering
-├── ConfigForm.cs       — Settings dialog
-├── AppSettings.cs      — Registry-backed settings
-├── PhotoCard.cs        — Per-photo animation state model
-├── PhotoSaver.csproj   — .NET 8 WinForms project
-└── app.manifest        — DPI awareness declaration
+├── Program.cs            — Entry point; routes /s /c /p; RunScreensaver() handles multi-monitor
+├── ScreenSaverForm.cs    — Animation engine, SkiaSharp/OpenGL rendering, photo loading
+├── ConfigForm.cs         — Settings dialog (dark-themed, live photo count)
+├── AppSettings.cs        — Registry-backed settings; MonitorMode enum
+├── PhotoCard.cs          — Per-photo animation state model
+├── PhotoSaver.csproj     — .NET 8 WinForms; SkiaSharp.Views.WindowsForms 2.88.7
+└── app.manifest          — PerMonitorV2 DPI awareness
 ```
+
+---
+
+## Technical notes
+
+**Rendering:** GDI+ was replaced with SkiaSharp + `SKGLControl` (OpenGL) because software bitmap rotation in GDI+ capped the frame rate at 3–4 fps with multiple cards on screen. GPU rendering brings this to a stable 60 fps.
+
+**EXIF orientation:** `SKBitmap.Decode` does not auto-rotate images. Each file is loaded via `SKData` + `SKCodec` to read the `EncodedOrigin` tag, then an affine matrix transform corrects the bitmap before it enters the animation pipeline.
+
+**Multi-monitor exit:** Each screen runs its own `ScreenSaverForm`. Exit input on any screen fires `RequestExit()` which uses `BeginInvoke` to defer to the next message-loop tick, then calls `Application.Exit()`. This avoids WinForms re-entrancy bugs that occur when closing forms synchronously from within another form's event handler.
+
+---
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+*by Jose-Jorge HERNANDEZ*
