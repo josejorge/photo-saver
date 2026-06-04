@@ -2,6 +2,8 @@ using Microsoft.Win32;
 
 namespace PhotoSaver;
 
+public enum MonitorMode { All = 0, Primary = 1 }
+
 public static class AppSettings
 {
     private const string RegPath = @"SOFTWARE\PhotoSaver";
@@ -22,6 +24,12 @@ public static class AppSettings
     {
         get => GetInt("MaxPhotos", 8);
         set => Set("MaxPhotos", value);
+    }
+
+    public static MonitorMode MonitorDisplay
+    {
+        get => (MonitorMode)GetInt("MonitorMode", 0);
+        set => Set("MonitorMode", (int)value);
     }
 
     private static string GetString(string name, string defaultValue)

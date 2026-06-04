@@ -21,16 +21,19 @@ public sealed class ConfigForm : Form
     private static readonly Color C_RED     = Color.FromArgb(239, 68, 68);
     private static readonly Color C_ACCENT  = Color.FromArgb(59, 130, 246);
     private static readonly Color C_DIV     = Color.FromArgb(40, 40, 65);
+    private static readonly Color C_CREDIT  = Color.FromArgb(80, 95, 130);
 
     private readonly TextBox       _folderBox;
     private readonly NumericUpDown _intervalSpin;
     private readonly NumericUpDown _maxPhotosSpin;
     private readonly Label         _countLabel;
+    private readonly RadioButton   _rbAll;
+    private readonly RadioButton   _rbPrimary;
 
     public ConfigForm()
     {
         Text            = "Photo Screensaver — Settings";
-        ClientSize      = new Size(460, 378);
+        ClientSize      = new Size(460, 450);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox     = false;
         MinimizeBox     = false;
@@ -47,13 +50,12 @@ public sealed class ConfigForm : Form
         var content = new Panel
         {
             Location  = new Point(0, 74),
-            Size      = new Size(460, 232),
+            Size      = new Size(460, 300),
             BackColor = C_BG,
         };
 
         // Section: Photos folder
         content.Controls.Add(SectionLabel("PHOTOS FOLDER", 22, 16));
-
         _folderBox = new TextBox
         {
             Location    = new Point(22, 36),
@@ -87,7 +89,6 @@ public sealed class ConfigForm : Form
         // Section: Interval
         content.Controls.Add(SectionLabel("SECONDS BETWEEN PHOTOS", 22, 113));
         content.Controls.Add(MutedLabel("Gap before the next photo flies in", 24, 132));
-
         _intervalSpin = StyledSpin(386, 113, 1, 60);
         content.Controls.Add(_intervalSpin);
 
@@ -96,31 +97,70 @@ public sealed class ConfigForm : Form
         // Section: Max photos
         content.Controls.Add(SectionLabel("MAX PHOTOS ON SCREEN", 22, 173));
         content.Controls.Add(MutedLabel("Cards accumulate to this limit, then the screen resets", 24, 192));
-
         _maxPhotosSpin = StyledSpin(386, 173, 1, 20);
         content.Controls.Add(_maxPhotosSpin);
+
+        content.Controls.Add(Divider(22, 218, 418));
+
+        // Section: Monitor display
+        content.Controls.Add(SectionLabel("DISPLAY MONITORS", 22, 234));
+
+        _rbAll = new RadioButton
+        {
+            Text      = "All active monitors",
+            Location  = new Point(22, 254),
+            AutoSize  = true,
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        _rbPrimary = new RadioButton
+        {
+            Text      = "Primary monitor only",
+            Location  = new Point(22, 276),
+            AutoSize  = true,
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        int screenCount = Screen.AllScreens.Length;
+        content.Controls.Add(MutedLabel(
+            screenCount > 1
+                ? $"{screenCount} monitors detected on this system"
+                : "Only 1 monitor detected — multi-monitor has no effect",
+            22, 298));
+        content.Controls.Add(_rbAll);
+        content.Controls.Add(_rbPrimary);
 
         // ── Footer ───────────────────────────────────────────────────────────
         var footer = new Panel
         {
-            Location  = new Point(0, 306),
-            Size      = new Size(460, 72),
+            Location  = new Point(0, 374),
+            Size      = new Size(460, 76),
             BackColor = C_FOOTER,
         };
-        footer.Paint += (_, e) =>
-            e.Graphics.DrawLine(new Pen(C_DIV, 1), 0, 0, footer.Width, 0);
+        footer.Paint += PaintFooter;
 
-        var cancelBtn = FlatBtn("Cancel", 258, 20, 90, 34, C_INPUT, C_TEXT);
+        var creditLabel = new Label
+        {
+            Text      = "by Jose-Jorge HERNANDEZ",
+            Location  = new Point(18, 26),
+            AutoSize  = true,
+            ForeColor = C_CREDIT,
+            Font      = new Font("Segoe UI", 8f, FontStyle.Italic),
+        };
+
+        var cancelBtn = FlatBtn("Cancel", 258, 22, 90, 34, C_INPUT, C_TEXT);
         cancelBtn.FlatAppearance.BorderSize  = 1;
         cancelBtn.FlatAppearance.BorderColor = C_DIV;
         cancelBtn.Click += (_, _) => Close();
 
-        var saveBtn = FlatBtn("Save", 357, 20, 82, 34, C_ACCENT, Color.White);
+        var saveBtn = FlatBtn("Save", 357, 22, 82, 34, C_ACCENT, Color.White);
         saveBtn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
         saveBtn.FlatAppearance.BorderSize = 0;
         saveBtn.Click += (_, _) => { OnSave(); Close(); };
 
-        footer.Controls.AddRange(new Control[] { cancelBtn, saveBtn });
+        footer.Controls.AddRange(new Control[] { creditLabel, cancelBtn, saveBtn });
 
         Controls.AddRange(new Control[] { header, content, footer });
         AcceptButton = saveBtn;
@@ -129,7 +169,7 @@ public sealed class ConfigForm : Form
         Load += (_, _) => LoadSettings();
     }
 
-    // ── Header paint ─────────────────────────────────────────────────────────
+    // ── Header / footer paint ─────────────────────────────────────────────────
 
     private static void PaintHeader(object? sender, PaintEventArgs e)
     {
@@ -138,7 +178,6 @@ public sealed class ConfigForm : Form
         g.SmoothingMode     = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-        // Gradient shimmer over solid BackColor
         using var shimmer = new LinearGradientBrush(
             panel.ClientRectangle,
             Color.FromArgb(55, 255, 255, 255),
@@ -146,17 +185,18 @@ public sealed class ConfigForm : Form
             LinearGradientMode.ForwardDiagonal);
         g.FillRectangle(shimmer, panel.ClientRectangle);
 
-        // Thin bottom highlight line
         using var line = new Pen(Color.FromArgb(60, 255, 255, 255));
         g.DrawLine(line, 0, panel.Height - 1, panel.Width, panel.Height - 1);
 
-        // Title
         using var titleFont = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Point);
         using var subFont   = new Font("Segoe UI",  9f, FontStyle.Regular, GraphicsUnit.Point);
         g.DrawString("Photo Screensaver", titleFont, Brushes.White, 22f, 13f);
         g.DrawString("Configure your experience below, then click Save.",
             subFont, new SolidBrush(Color.FromArgb(190, 255, 255, 255)), 24f, 46f);
     }
+
+    private static void PaintFooter(object? sender, PaintEventArgs e) =>
+        e.Graphics.DrawLine(new Pen(Color.FromArgb(40, 40, 65), 1), 0, 0, ((Panel)sender!).Width, 0);
 
     // ── Settings load / save ──────────────────────────────────────────────────
 
@@ -165,6 +205,8 @@ public sealed class ConfigForm : Form
         _folderBox.Text      = AppSettings.PhotoFolder;
         _intervalSpin.Value  = Math.Clamp(AppSettings.LaunchIntervalSeconds, 1, 60);
         _maxPhotosSpin.Value = Math.Clamp(AppSettings.MaxPhotosOnScreen,     1, 20);
+        _rbPrimary.Checked   = AppSettings.MonitorDisplay == MonitorMode.Primary;
+        _rbAll.Checked       = !_rbPrimary.Checked;
         RefreshCount(_folderBox.Text);
     }
 
@@ -173,6 +215,7 @@ public sealed class ConfigForm : Form
         AppSettings.PhotoFolder           = _folderBox.Text;
         AppSettings.LaunchIntervalSeconds = (int)_intervalSpin.Value;
         AppSettings.MaxPhotosOnScreen     = (int)_maxPhotosSpin.Value;
+        AppSettings.MonitorDisplay        = _rbPrimary.Checked ? MonitorMode.Primary : MonitorMode.All;
     }
 
     private void OnBrowse(object? s, EventArgs e)
@@ -194,9 +237,7 @@ public sealed class ConfigForm : Form
     {
         if (!Directory.Exists(folder))
         {
-            _countLabel.Text      = "Folder not found";
-            _countLabel.ForeColor = C_RED;
-            return;
+            _countLabel.Text = "Folder not found"; _countLabel.ForeColor = C_RED; return;
         }
         try
         {
@@ -210,69 +251,47 @@ public sealed class ConfigForm : Form
                 _ => ($"✓  {n} photos found",                            C_GREEN),
             };
         }
-        catch
-        {
-            _countLabel.Text      = "Unable to read folder";
-            _countLabel.ForeColor = C_RED;
-        }
+        catch { _countLabel.Text = "Unable to read folder"; _countLabel.ForeColor = C_RED; }
     }
 
     // ── UI helpers ────────────────────────────────────────────────────────────
 
     private static Label SectionLabel(string text, int x, int y) => new Label
     {
-        Text      = text,
-        Location  = new Point(x, y),
-        AutoSize  = true,
-        ForeColor = C_LABEL,
-        Font      = new Font("Segoe UI", 7.5f, FontStyle.Bold),
+        Text = text, Location = new Point(x, y), AutoSize = true,
+        ForeColor = C_LABEL, Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
     };
 
     private static Label MutedLabel(string text, int x, int y) => new Label
     {
-        Text      = text,
-        Location  = new Point(x, y),
-        AutoSize  = true,
-        ForeColor = C_MUTED,
-        Font      = new Font("Segoe UI", 8.5f),
+        Text = text, Location = new Point(x, y), AutoSize = true,
+        ForeColor = C_MUTED, Font = new Font("Segoe UI", 8.5f),
     };
 
     private static Panel Divider(int x, int y, int w) => new Panel
     {
-        Location  = new Point(x, y),
-        Size      = new Size(w, 1),
-        BackColor = C_DIV,
+        Location = new Point(x, y), Size = new Size(w, 1), BackColor = C_DIV,
     };
 
     private static Button FlatBtn(string text, int x, int y, int w, int h, Color bg, Color fg)
     {
         var b = new Button
         {
-            Text      = text,
-            Location  = new Point(x, y),
-            Size      = new Size(w, h),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = bg,
-            ForeColor = fg,
-            Cursor    = Cursors.Hand,
-            Font      = new Font("Segoe UI", 9.5f),
+            Text = text, Location = new Point(x, y), Size = new Size(w, h),
+            FlatStyle = FlatStyle.Flat, BackColor = bg, ForeColor = fg,
+            Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9.5f),
         };
-        b.FlatAppearance.MouseOverBackColor  = ControlPaint.Light(bg, 0.1f);
-        b.FlatAppearance.MouseDownBackColor  = ControlPaint.Dark(bg, 0.05f);
+        b.FlatAppearance.MouseOverBackColor = ControlPaint.Light(bg, 0.1f);
+        b.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(bg, 0.05f);
         return b;
     }
 
     private static NumericUpDown StyledSpin(int x, int y, int min, int max) => new NumericUpDown
     {
-        Location      = new Point(x, y),
-        Size          = new Size(54, 26),
-        Minimum       = min,
-        Maximum       = max,
-        DecimalPlaces = 0,
-        BackColor     = C_INPUT,
-        ForeColor     = C_TEXT,
-        BorderStyle   = BorderStyle.FixedSingle,
-        Font          = new Font("Segoe UI", 9.5f),
-        TextAlign     = HorizontalAlignment.Center,
+        Location = new Point(x, y), Size = new Size(54, 26),
+        Minimum = min, Maximum = max, DecimalPlaces = 0,
+        BackColor = C_INPUT, ForeColor = C_TEXT,
+        BorderStyle = BorderStyle.FixedSingle,
+        Font = new Font("Segoe UI", 9.5f), TextAlign = HorizontalAlignment.Center,
     };
 }

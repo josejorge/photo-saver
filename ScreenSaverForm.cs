@@ -39,6 +39,10 @@ public sealed class ScreenSaverForm : Form
 
     private readonly bool   _preview;
     private readonly IntPtr _previewHwnd;
+    private Screen _targetScreen = Screen.PrimaryScreen!;  // which monitor to cover
+
+    // Fired when the user triggers exit; Program.cs uses this to close all screens
+    public event Action? ExitRequested;
 
     private Point    _lastMouse;
     private bool     _mouseTracked;
@@ -57,9 +61,14 @@ public sealed class ScreenSaverForm : Form
 
     // ── Constructors ──────────────────────────────────────────────────────────
 
-    public ScreenSaverForm() : this(IntPtr.Zero) { }
+    // Fullscreen on a specific screen (called by Program.RunScreensaver)
+    public ScreenSaverForm(Screen screen) : this(IntPtr.Zero)
+    {
+        _targetScreen = screen;
+    }
 
-    public ScreenSaverForm(IntPtr previewHwnd)
+    // Preview mode (called by Program when /p is passed) or default primary-screen fullscreen
+    public ScreenSaverForm(IntPtr previewHwnd = default)
     {
         _preview     = previewHwnd != IntPtr.Zero;
         _previewHwnd = previewHwnd;
@@ -70,16 +79,16 @@ public sealed class ScreenSaverForm : Form
         if (!_preview)
         {
             FormBorderStyle = FormBorderStyle.None;
-            WindowState     = FormWindowState.Maximized;
             TopMost         = true;
+            // Bounds are set explicitly in OnLoad using _targetScreen
         }
 
         // GPU-accelerated SkiaSharp surface (OpenGL back-end)
         _gl = new SKGLControl { Dock = DockStyle.Fill, BackColor = Color.Black };
         _gl.PaintSurface += OnPaintSurface;
         _gl.MouseMove    += (_, e) => HandleMouseMove(e.Location);
-        _gl.MouseClick   += (_, _) => { if (ReadyToExit) Close(); };
-        _gl.KeyDown      += (_, _) => { if (ReadyToExit) Close(); };
+        _gl.MouseClick   += (_, _) => { if (ReadyToExit) RequestExit(); };
+        _gl.KeyDown      += (_, _) => { if (ReadyToExit) RequestExit(); };
         Controls.Add(_gl);
 
         _renderTimer = new System.Windows.Forms.Timer { Interval = TickMs };
@@ -87,6 +96,15 @@ public sealed class ScreenSaverForm : Form
 
         _launchTimer = new System.Windows.Forms.Timer();
         _launchTimer.Tick += (_, _) => LaunchNext();
+    }
+
+    // Notifies all listeners (e.g. sibling screens) then closes this form
+    private void RequestExit()
+    {
+        if (ExitRequested != null)
+            ExitRequested.Invoke(); // Program.cs handler closes every form
+        else
+            Close();               // single-monitor path: just close ourselves
     }
 
     // ── Form overrides ────────────────────────────────────────────────────────
@@ -102,6 +120,11 @@ public sealed class ScreenSaverForm : Form
             SetWindowLong(Handle, GWL_STYLE, (IntPtr)(GetWindowLong(Handle, GWL_STYLE) | WS_CHILD));
             Bounds = new Rectangle(0, 0, r.Right - r.Left, r.Bottom - r.Top);
         }
+        else if (!_preview)
+        {
+            // Cover the exact bounds of the assigned screen (supports multi-monitor)
+            Bounds = _targetScreen.Bounds;
+        }
 
         if (!_preview) Cursor.Hide();
         _startTime = DateTime.Now;
@@ -112,8 +135,8 @@ public sealed class ScreenSaverForm : Form
 
     // Fallback input handlers on the form itself
     protected override void OnMouseMove(MouseEventArgs e)  { base.OnMouseMove(e);  HandleMouseMove(e.Location); }
-    protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (ReadyToExit) Close(); }
-    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);    if (ReadyToExit) Close(); }
+    protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (ReadyToExit) RequestExit(); }
+    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);    if (ReadyToExit) RequestExit(); }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
