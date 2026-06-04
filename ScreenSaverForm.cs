@@ -39,6 +39,8 @@ public sealed class ScreenSaverForm : Form
     private bool     _mouseTracked;
     private int      _nextIdx;
     private DateTime _startTime;
+    private bool     _loadingComplete;   // set when LoadPhotosAsync finishes adding files
+    private string?  _errorMessage;
 
     // Ignore input for the first second so the launch double-click doesn't close us immediately
     private bool ReadyToExit => !_preview && (DateTime.Now - _startTime).TotalSeconds > 1.0;
@@ -91,6 +93,7 @@ public sealed class ScreenSaverForm : Form
         if (!_preview) Cursor.Hide();
         _startTime = DateTime.Now;
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
+        _renderTimer.Start();   // start immediately so the UI always refreshes
         _ = LoadPhotosAsync();
     }
 
@@ -139,7 +142,8 @@ public sealed class ScreenSaverForm : Form
         _renderTimer.Stop();
         _launchTimer.Stop();
         if (!_preview) Cursor.Show();
-        lock (_photos) { foreach (var b in _photos) b.Dispose(); _photos.Clear(); }
+        foreach (var b in _photos) b.Dispose();
+        _photos.Clear();
         base.OnFormClosed(e);
     }
 
@@ -160,57 +164,60 @@ public sealed class ScreenSaverForm : Form
                     .ToArray();
             }
 
-            if (files.Length == 0)
-            {
-                _stage = Stage.Running;
-                _renderTimer.Start();
-                Invalidate();
-                return;
-            }
-
+            // Compute display cap — photos resize to at most this many pixels on their long side
             int maxPx = (int)(Math.Min(ClientSize.Width, ClientSize.Height) * MaxPhotoFrac);
             maxPx = Math.Max(maxPx, 80);
 
-            await Task.Run(() =>
+            // Load each photo on a background thread and feed it to the animation immediately.
+            // This means the animation starts after the very first photo loads rather than waiting
+            // for the entire folder to finish.
+            foreach (var path in files)
             {
-                foreach (var path in files)
+                if (IsDisposed) return;
+
+                var bmp = await Task.Run(() => DecodeBitmap(path, maxPx));
+                if (bmp == null) continue;
+
+                _photos.Add(bmp);   // UI thread — no lock needed
+
+                if (_stage == Stage.Loading)
                 {
-                    try
-                    {
-                        using var src = new Bitmap(path);
-                        float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
-                        int w = Math.Max(1, (int)(src.Width  * s));
-                        int h = Math.Max(1, (int)(src.Height * s));
-                        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-                        using var g = Graphics.FromImage(bmp);
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(src, 0, 0, w, h);
-                        lock (_photos) _photos.Add(bmp);
-                    }
-                    catch { /* skip unreadable files */ }
+                    _stage = Stage.Running;
+                    LaunchNext();
+                    _launchTimer.Start();
                 }
-            });
-
-            _stage = Stage.Running;
-            _renderTimer.Start();
-            Invalidate();
-
-            if (_photos.Count > 0)
-            {
-                LaunchNext();
-                _launchTimer.Start();
             }
+
+            _loadingComplete = true;
+
+            // Folder was empty or every file failed to decode
+            if (_stage == Stage.Loading)
+                _stage = Stage.Running;
         }
         catch (Exception ex)
         {
-            _stage = Stage.Running;
-            _errorMessage = ex.Message;
-            _renderTimer.Start();
-            Invalidate();
+            _loadingComplete = true;
+            _stage           = Stage.Running;
+            _errorMessage    = ex.Message;
         }
     }
 
-    private string? _errorMessage;
+    private static Bitmap? DecodeBitmap(string path, int maxPx)
+    {
+        try
+        {
+            using var src = new Bitmap(path);
+            float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
+            int w = Math.Max(1, (int)(src.Width  * s));
+            int h = Math.Max(1, (int)(src.Height * s));
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(src, 0, 0, w, h);
+            return bmp;
+        }
+        catch { return null; }
+    }
 
     // ── Animation logic ───────────────────────────────────────────────────────
 
@@ -218,9 +225,16 @@ public sealed class ScreenSaverForm : Form
     {
         if (_stage != Stage.Running || _photos.Count == 0) return;
 
-        if (_nextIdx >= _photos.Count || _cards.Count >= AppSettings.MaxPhotosOnScreen)
+        if (_cards.Count >= AppSettings.MaxPhotosOnScreen)
         {
             BeginClear();
+            return;
+        }
+
+        if (_nextIdx >= _photos.Count)
+        {
+            // Don't clear while the loader is still adding photos — just wait
+            if (_loadingComplete) BeginClear();
             return;
         }
 
@@ -280,12 +294,9 @@ public sealed class ScreenSaverForm : Form
     {
         _cards.Clear();
         _nextIdx = 0;
-        lock (_photos)
-        {
-            var shuffled = _photos.OrderBy(_ => _rng.Next()).ToList();
-            _photos.Clear();
-            _photos.AddRange(shuffled);
-        }
+        var shuffled = _photos.OrderBy(_ => _rng.Next()).ToList();
+        _photos.Clear();
+        _photos.AddRange(shuffled);
         _stage = Stage.Running;
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
         _launchTimer.Start();

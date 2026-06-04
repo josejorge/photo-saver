@@ -37,9 +37,9 @@ public sealed class ConfigForm : Form
 
         var ok     = Btn("OK",     cx + 115, y, 75);
         var cancel = Btn("Cancel", cx + 195, y, 75);
-        ok.DialogResult     = DialogResult.OK;
-        cancel.DialogResult = DialogResult.Cancel;
-        ok.Click += OnSave;
+        // DialogResult only auto-closes modal dialogs; we use Application.Run so we need explicit Close()
+        ok.Click     += (_, _) => { OnSave(); Close(); };
+        cancel.Click += (_, _) => Close();
         AcceptButton = ok;
         CancelButton = cancel;
 
@@ -58,9 +58,9 @@ public sealed class ConfigForm : Form
         _maxPhotosSpin.Value = Math.Clamp(AppSettings.MaxPhotosOnScreen, 1, 20);
     }
 
-    private void OnSave(object? s, EventArgs e)
+    private void OnSave()
     {
-        AppSettings.PhotoFolder          = _folderBox.Text;
+        AppSettings.PhotoFolder           = _folderBox.Text;
         AppSettings.LaunchIntervalSeconds = (int)_intervalSpin.Value;
         AppSettings.MaxPhotosOnScreen     = (int)_maxPhotosSpin.Value;
     }
