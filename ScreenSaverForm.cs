@@ -178,15 +178,76 @@ public sealed class ScreenSaverForm : Form
     {
         try
         {
-            using var original = SKBitmap.Decode(path);
-            if (original == null) return null;
+            // Load into memory once so codec (EXIF) and pixel decode share the same buffer
+            using var data = SKData.Create(path);
+            if (data == null) return null;
 
-            float s = Math.Min((float)maxPx / original.Width, (float)maxPx / original.Height);
-            int   w = Math.Max(1, (int)(original.Width  * s));
-            int   h = Math.Max(1, (int)(original.Height * s));
-            return original.Resize(new SKImageInfo(w, h), SKFilterQuality.High);
+            // Read EXIF orientation — SKBitmap.Decode does NOT apply this automatically
+            using var codec = SKCodec.Create(data);
+            var origin = codec?.EncodedOrigin ?? SKEncodedOrigin.TopLeft;
+
+            using var decoded = SKBitmap.Decode(data);
+            if (decoded == null) return null;
+
+            // Correct orientation before resizing
+            SKBitmap? corrected = origin != SKEncodedOrigin.TopLeft
+                ? ApplyExifOrientation(decoded, origin)
+                : null;
+            var src = corrected ?? decoded;
+
+            try
+            {
+                float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
+                int w = Math.Max(1, (int)(src.Width  * s));
+                int h = Math.Max(1, (int)(src.Height * s));
+                return src.Resize(new SKImageInfo(w, h), SKFilterQuality.High);
+            }
+            finally
+            {
+                corrected?.Dispose();   // decoded is covered by its own using
+            }
         }
         catch { return null; }
+    }
+
+    // Rotate/flip a bitmap to match its embedded EXIF orientation tag.
+    // Each case maps source pixel (bx, by) → output pixel via a 2-D affine matrix.
+    private static SKBitmap ApplyExifOrientation(SKBitmap src, SKEncodedOrigin origin)
+    {
+        // 90° and 270° cases swap width ↔ height
+        bool swapDims = origin is SKEncodedOrigin.RightTop  or SKEncodedOrigin.LeftBottom
+                                or SKEncodedOrigin.LeftTop  or SKEncodedOrigin.RightBottom;
+        int outW = swapDims ? src.Height : src.Width;
+        int outH = swapDims ? src.Width  : src.Height;
+
+        var dst = new SKBitmap(outW, outH, src.ColorType, src.AlphaType);
+        using var canvas = new SKCanvas(dst);
+        canvas.Clear(SKColors.Empty);
+
+        // (bx,by) → output position expressed as a 3×3 affine matrix.
+        // Verified algebraically for each EXIF orientation value.
+        var mx = origin switch
+        {
+            SKEncodedOrigin.TopRight =>     // flip horizontal
+                new SKMatrix { ScaleX=-1, SkewX=0,  TransX=src.Width-1,   SkewY=0,  ScaleY=1,  TransY=0,            Persp2=1 },
+            SKEncodedOrigin.BottomRight =>  // rotate 180°
+                new SKMatrix { ScaleX=-1, SkewX=0,  TransX=src.Width-1,   SkewY=0,  ScaleY=-1, TransY=src.Height-1, Persp2=1 },
+            SKEncodedOrigin.BottomLeft =>   // flip vertical
+                new SKMatrix { ScaleX=1,  SkewX=0,  TransX=0,             SkewY=0,  ScaleY=-1, TransY=src.Height-1, Persp2=1 },
+            SKEncodedOrigin.LeftTop =>      // transpose (diagonal flip)
+                new SKMatrix { ScaleX=0,  SkewX=1,  TransX=0,             SkewY=1,  ScaleY=0,  TransY=0,            Persp2=1 },
+            SKEncodedOrigin.RightTop =>     // rotate 90° CW
+                new SKMatrix { ScaleX=0,  SkewX=-1, TransX=src.Height-1,  SkewY=1,  ScaleY=0,  TransY=0,            Persp2=1 },
+            SKEncodedOrigin.RightBottom =>  // anti-transpose
+                new SKMatrix { ScaleX=0,  SkewX=-1, TransX=src.Height-1,  SkewY=-1, ScaleY=0,  TransY=src.Width-1,  Persp2=1 },
+            SKEncodedOrigin.LeftBottom =>   // rotate 90° CCW
+                new SKMatrix { ScaleX=0,  SkewX=1,  TransX=0,             SkewY=-1, ScaleY=0,  TransY=src.Width-1,  Persp2=1 },
+            _ => SKMatrix.Identity,
+        };
+
+        canvas.SetMatrix(mx);
+        canvas.DrawBitmap(src, 0, 0);
+        return dst;
     }
 
     // ── Animation logic ───────────────────────────────────────────────────────
@@ -234,7 +295,7 @@ public sealed class ScreenSaverForm : Form
             case 2:  startX = _rng.NextSingle() * cx; startY = cy + extra; break;
             default: startX = -extra; startY = _rng.NextSingle() * cy; break;
         }
-        float startRot = (_rng.NextSingle() - 0.5f) * 30f;    // –15 ° … +15 °
+        float startRot = (_rng.NextSingle() - 0.5f) * 120f;   // –60 ° … +60 ° — visible tumble during entry
 
         return new PhotoCard
         {
