@@ -55,7 +55,6 @@ public sealed class ScreenSaverForm : Form
 
         DoubleBuffered = true;
         BackColor      = Color.FromArgb(18, 18, 18);
-        Cursor         = Cursors.None;
 
         if (!_preview)
         {
@@ -85,6 +84,7 @@ public sealed class ScreenSaverForm : Form
             Bounds = new Rectangle(0, 0, r.Right - r.Left, r.Bottom - r.Top);
         }
 
+        if (!_preview) Cursor.Hide();
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
         _ = LoadPhotosAsync();
     }
@@ -127,6 +127,7 @@ public sealed class ScreenSaverForm : Form
     {
         _renderTimer.Stop();
         _launchTimer.Stop();
+        if (!_preview) Cursor.Show();
         lock (_photos) { foreach (var b in _photos) b.Dispose(); _photos.Clear(); }
         base.OnFormClosed(e);
     }

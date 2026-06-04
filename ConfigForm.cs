@@ -17,7 +17,7 @@ public sealed class ConfigForm : Form
         MinimizeBox     = false;
         StartPosition   = FormStartPosition.CenterScreen;
 
-        const int lx = 20, lw = 180, cx = 205, rh = 38, bw = 80;
+        const int lx = 20, cx = 205, rh = 38, bw = 80;
 
         int y = 24;
 
