@@ -40,16 +40,19 @@ static class Program
             return;
         }
 
-        // Multi-monitor: one form per screen, any input closes them all
+        // Multi-monitor: one form per screen
         var forms = targets.Select(s => new ScreenSaverForm(s)).ToList();
 
-        Action closeAll = () => forms.ForEach(f => { if (!f.IsDisposed) f.Close(); });
-
+        // Any screen's exit → Application.Exit() closes every open form cleanly.
+        // Application.Exit is idempotent and designed for cross-form shutdown.
         foreach (var form in forms)
-            form.ExitRequested += closeAll;
+            form.ExitRequested += Application.Exit;
 
-        // Safety: primary form closing (for any reason) also closes secondary forms
-        forms[0].FormClosed += (_, _) => closeAll();
+        // Safety net: if the primary form closes for any external reason
+        // (OS session end, crash, etc.), close the secondary forms directly.
+        // We skip forms[0] here to avoid closing it again while it's already closing.
+        forms[0].FormClosed += (_, _) =>
+            forms.Skip(1).ToList().ForEach(f => { if (!f.IsDisposed) f.Close(); });
 
         // Show secondary forms first, then run the message loop on the primary
         forms.Skip(1).ToList().ForEach(f => f.Show());

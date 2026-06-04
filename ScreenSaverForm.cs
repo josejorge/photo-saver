@@ -98,13 +98,18 @@ public sealed class ScreenSaverForm : Form
         _launchTimer.Tick += (_, _) => LaunchNext();
     }
 
-    // Notifies all listeners (e.g. sibling screens) then closes this form
+    // Post the exit to the next message-loop iteration so we are never closing
+    // forms from inside a mouse/key event handler — that causes WinForms
+    // re-entrancy bugs where the first form in the close chain never finishes.
     private void RequestExit()
     {
-        if (ExitRequested != null)
-            ExitRequested.Invoke(); // Program.cs handler closes every form
-        else
-            Close();               // single-monitor path: just close ourselves
+        BeginInvoke(new MethodInvoker(() =>
+        {
+            if (ExitRequested != null)
+                ExitRequested.Invoke();
+            else
+                Close();
+        }));
     }
 
     // ── Form overrides ────────────────────────────────────────────────────────
