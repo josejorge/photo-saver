@@ -35,9 +35,13 @@ public sealed class ScreenSaverForm : Form
     private readonly bool   _preview;
     private readonly IntPtr _previewHwnd;
 
-    private Point _lastMouse;
-    private bool  _mouseTracked;
-    private int   _nextIdx;
+    private Point    _lastMouse;
+    private bool     _mouseTracked;
+    private int      _nextIdx;
+    private DateTime _startTime;
+
+    // Ignore input for the first second so the launch double-click doesn't close us immediately
+    private bool ReadyToExit => !_preview && (DateTime.Now - _startTime).TotalSeconds > 1.0;
 
     private enum Stage { Loading, Running, Clearing }
     private Stage    _stage = Stage.Loading;
@@ -85,6 +89,7 @@ public sealed class ScreenSaverForm : Form
         }
 
         if (!_preview) Cursor.Hide();
+        _startTime = DateTime.Now;
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
         _ = LoadPhotosAsync();
     }
@@ -102,6 +107,12 @@ public sealed class ScreenSaverForm : Form
             return;
         }
 
+        if (_errorMessage != null)
+        {
+            DrawMessage(g, $"Error: {_errorMessage}");
+            return;
+        }
+
         if (_photos.Count == 0)
         {
             DrawMessage(g, "No JPG photos found in the configured folder.\n\nRun   PhotoSaver.scr /c   to choose a folder.");
@@ -115,13 +126,13 @@ public sealed class ScreenSaverForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_preview) return;
+        if (!ReadyToExit) return;
         if (!_mouseTracked) { _lastMouse = e.Location; _mouseTracked = true; return; }
         if (Math.Abs(e.X - _lastMouse.X) > 3 || Math.Abs(e.Y - _lastMouse.Y) > 3) Close();
     }
 
-    protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (!_preview) Close(); }
-    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);      if (!_preview) Close(); }
+    protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (ReadyToExit) Close(); }
+    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);      if (ReadyToExit) Close(); }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
@@ -136,58 +147,70 @@ public sealed class ScreenSaverForm : Form
 
     private async Task LoadPhotosAsync()
     {
-        var folder = AppSettings.PhotoFolder;
-        string[] files = Array.Empty<string>();
-
-        if (Directory.Exists(folder))
+        try
         {
-            files = Directory.GetFiles(folder, "*.jpg",  SearchOption.TopDirectoryOnly)
-                .Concat(Directory.GetFiles(folder, "*.jpeg", SearchOption.TopDirectoryOnly))
-                .OrderBy(_ => _rng.Next())
-                .ToArray();
-        }
+            var folder = AppSettings.PhotoFolder;
+            string[] files = Array.Empty<string>();
 
-        if (files.Length == 0)
-        {
+            if (Directory.Exists(folder))
+            {
+                files = Directory.GetFiles(folder, "*.jpg",  SearchOption.TopDirectoryOnly)
+                    .Concat(Directory.GetFiles(folder, "*.jpeg", SearchOption.TopDirectoryOnly))
+                    .OrderBy(_ => _rng.Next())
+                    .ToArray();
+            }
+
+            if (files.Length == 0)
+            {
+                _stage = Stage.Running;
+                _renderTimer.Start();
+                Invalidate();
+                return;
+            }
+
+            int maxPx = (int)(Math.Min(ClientSize.Width, ClientSize.Height) * MaxPhotoFrac);
+            maxPx = Math.Max(maxPx, 80);
+
+            await Task.Run(() =>
+            {
+                foreach (var path in files)
+                {
+                    try
+                    {
+                        using var src = new Bitmap(path);
+                        float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
+                        int w = Math.Max(1, (int)(src.Width  * s));
+                        int h = Math.Max(1, (int)(src.Height * s));
+                        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                        using var g = Graphics.FromImage(bmp);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(src, 0, 0, w, h);
+                        lock (_photos) _photos.Add(bmp);
+                    }
+                    catch { /* skip unreadable files */ }
+                }
+            });
+
             _stage = Stage.Running;
             _renderTimer.Start();
             Invalidate();
-            return;
-        }
 
-        int maxPx = (int)(Math.Min(ClientSize.Width, ClientSize.Height) * MaxPhotoFrac);
-        maxPx = Math.Max(maxPx, 80);
-
-        await Task.Run(() =>
-        {
-            foreach (var path in files)
+            if (_photos.Count > 0)
             {
-                try
-                {
-                    using var src = new Bitmap(path);
-                    float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
-                    int w = Math.Max(1, (int)(src.Width  * s));
-                    int h = Math.Max(1, (int)(src.Height * s));
-                    var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-                    using var g = Graphics.FromImage(bmp);
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(src, 0, 0, w, h);
-                    lock (_photos) _photos.Add(bmp);
-                }
-                catch { /* skip unreadable files */ }
+                LaunchNext();
+                _launchTimer.Start();
             }
-        });
-
-        _stage = Stage.Running;
-        _renderTimer.Start();
-        Invalidate();
-
-        if (_photos.Count > 0)
+        }
+        catch (Exception ex)
         {
-            LaunchNext();
-            _launchTimer.Start();
+            _stage = Stage.Running;
+            _errorMessage = ex.Message;
+            _renderTimer.Start();
+            Invalidate();
         }
     }
+
+    private string? _errorMessage;
 
     // ── Animation logic ───────────────────────────────────────────────────────
 
