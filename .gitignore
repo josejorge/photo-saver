@@ -1,0 +1,29 @@
+# Build output
+bin/
+obj/
+publish/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.DotSettings
+*.DotSettings.user
+
+# VS Code
+.vscode/
+
+# Rider
+.idea/
+
+# Screensaver binary (built artifact — not committed)
+*.scr
+
+# NuGet
+packages/
+*.nupkg
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini

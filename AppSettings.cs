@@ -1,0 +1,44 @@
+using Microsoft.Win32;
+
+namespace PhotoSaver;
+
+public static class AppSettings
+{
+    private const string RegPath = @"SOFTWARE\PhotoSaver";
+
+    public static string PhotoFolder
+    {
+        get => GetString("PhotoFolder", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
+        set => Set("PhotoFolder", value);
+    }
+
+    public static int LaunchIntervalSeconds
+    {
+        get => GetInt("LaunchInterval", 3);
+        set => Set("LaunchInterval", value);
+    }
+
+    public static int MaxPhotosOnScreen
+    {
+        get => GetInt("MaxPhotos", 8);
+        set => Set("MaxPhotos", value);
+    }
+
+    private static string GetString(string name, string defaultValue)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RegPath);
+        return key?.GetValue(name) as string ?? defaultValue;
+    }
+
+    private static int GetInt(string name, int defaultValue)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RegPath);
+        return key?.GetValue(name) is int v ? v : defaultValue;
+    }
+
+    private static void Set(string name, object value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RegPath);
+        key?.SetValue(name, value);
+    }
+}

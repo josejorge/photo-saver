@@ -1,0 +1,372 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace PhotoSaver;
+
+public sealed class ScreenSaverForm : Form
+{
+    #region Win32 P/Invoke (preview mode)
+    [DllImport("user32.dll")] static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+    [DllImport("user32.dll")] static extern int    SetWindowLong(IntPtr hwnd, int index, IntPtr newLong);
+    [DllImport("user32.dll")] static extern int    GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] static extern bool   GetClientRect(IntPtr hwnd, out W32Rect rect);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct W32Rect { public int Left, Top, Right, Bottom; }
+    private const int GWL_STYLE = -16;
+    private const int WS_CHILD  = 0x40000000;
+    #endregion
+
+    // Polaroid card layout (logical pixels before card scale is applied)
+    private const float BorderSide   = 14f;
+    private const float BorderTop    = 14f;
+    private const float BorderBottom = 52f;
+    private const float MaxPhotoFrac = 0.38f;  // photo long-side as fraction of shorter screen dim
+    private const float ShadowOff    = 9f;
+    private const int   ShadowAlpha  = 90;
+    private const int   TickMs       = 16;      // ~60 fps render tick
+
+    private readonly Random _rng = new();
+    private readonly List<PhotoCard> _cards  = new();
+    private readonly List<Bitmap>   _photos = new();
+    private readonly System.Windows.Forms.Timer _renderTimer;
+    private readonly System.Windows.Forms.Timer _launchTimer;
+
+    private readonly bool   _preview;
+    private readonly IntPtr _previewHwnd;
+
+    private Point _lastMouse;
+    private bool  _mouseTracked;
+    private int   _nextIdx;
+
+    private enum Stage { Loading, Running, Clearing }
+    private Stage    _stage = Stage.Loading;
+    private DateTime _clearStart;
+    private const double ClearSecs = 1.5;
+
+    // ── Constructors ──────────────────────────────────────────────────────────
+
+    public ScreenSaverForm() : this(IntPtr.Zero) { }
+
+    public ScreenSaverForm(IntPtr previewHwnd)
+    {
+        _preview     = previewHwnd != IntPtr.Zero;
+        _previewHwnd = previewHwnd;
+
+        DoubleBuffered = true;
+        BackColor      = Color.FromArgb(18, 18, 18);
+        Cursor         = Cursors.None;
+
+        if (!_preview)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState     = FormWindowState.Maximized;
+            TopMost         = true;
+        }
+
+        _renderTimer = new System.Windows.Forms.Timer { Interval = TickMs };
+        _renderTimer.Tick += OnTick;
+
+        _launchTimer = new System.Windows.Forms.Timer();
+        _launchTimer.Tick += (_, _) => LaunchNext();
+    }
+
+    // ── Form overrides ────────────────────────────────────────────────────────
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+
+        if (_preview && _previewHwnd != IntPtr.Zero)
+        {
+            GetClientRect(_previewHwnd, out var r);
+            SetParent(Handle, _previewHwnd);
+            SetWindowLong(Handle, GWL_STYLE, (IntPtr)(GetWindowLong(Handle, GWL_STYLE) | WS_CHILD));
+            Bounds = new Rectangle(0, 0, r.Right - r.Left, r.Bottom - r.Top);
+        }
+
+        _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
+        _ = LoadPhotosAsync();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode     = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+
+        if (_stage == Stage.Loading)
+        {
+            DrawMessage(g, "Loading photos…");
+            return;
+        }
+
+        if (_photos.Count == 0)
+        {
+            DrawMessage(g, "No JPG photos found in the configured folder.\n\nRun   PhotoSaver.scr /c   to choose a folder.");
+            return;
+        }
+
+        foreach (var card in _cards.OrderBy(c => c.ZOrder))
+            DrawCard(g, card);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_preview) return;
+        if (!_mouseTracked) { _lastMouse = e.Location; _mouseTracked = true; return; }
+        if (Math.Abs(e.X - _lastMouse.X) > 3 || Math.Abs(e.Y - _lastMouse.Y) > 3) Close();
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e) { base.OnMouseClick(e); if (!_preview) Close(); }
+    protected override void OnKeyDown(KeyEventArgs e)      { base.OnKeyDown(e);      if (!_preview) Close(); }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _renderTimer.Stop();
+        _launchTimer.Stop();
+        lock (_photos) { foreach (var b in _photos) b.Dispose(); _photos.Clear(); }
+        base.OnFormClosed(e);
+    }
+
+    // ── Photo loading (background thread) ─────────────────────────────────────
+
+    private async Task LoadPhotosAsync()
+    {
+        var folder = AppSettings.PhotoFolder;
+        string[] files = Array.Empty<string>();
+
+        if (Directory.Exists(folder))
+        {
+            files = Directory.GetFiles(folder, "*.jpg",  SearchOption.TopDirectoryOnly)
+                .Concat(Directory.GetFiles(folder, "*.jpeg", SearchOption.TopDirectoryOnly))
+                .OrderBy(_ => _rng.Next())
+                .ToArray();
+        }
+
+        if (files.Length == 0)
+        {
+            _stage = Stage.Running;
+            _renderTimer.Start();
+            Invalidate();
+            return;
+        }
+
+        int maxPx = (int)(Math.Min(ClientSize.Width, ClientSize.Height) * MaxPhotoFrac);
+        maxPx = Math.Max(maxPx, 80);
+
+        await Task.Run(() =>
+        {
+            foreach (var path in files)
+            {
+                try
+                {
+                    using var src = new Bitmap(path);
+                    float s = Math.Min((float)maxPx / src.Width, (float)maxPx / src.Height);
+                    int w = Math.Max(1, (int)(src.Width  * s));
+                    int h = Math.Max(1, (int)(src.Height * s));
+                    var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                    using var g = Graphics.FromImage(bmp);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(src, 0, 0, w, h);
+                    lock (_photos) _photos.Add(bmp);
+                }
+                catch { /* skip unreadable files */ }
+            }
+        });
+
+        _stage = Stage.Running;
+        _renderTimer.Start();
+        Invalidate();
+
+        if (_photos.Count > 0)
+        {
+            LaunchNext();
+            _launchTimer.Start();
+        }
+    }
+
+    // ── Animation logic ───────────────────────────────────────────────────────
+
+    private void LaunchNext()
+    {
+        if (_stage != Stage.Running || _photos.Count == 0) return;
+
+        if (_nextIdx >= _photos.Count || _cards.Count >= AppSettings.MaxPhotosOnScreen)
+        {
+            BeginClear();
+            return;
+        }
+
+        _cards.Add(MakeCard(_photos[_nextIdx], _nextIdx));
+        _nextIdx++;
+    }
+
+    private PhotoCard MakeCard(Bitmap photo, int z)
+    {
+        float cardW    = photo.Width  + BorderSide * 2;
+        float cardH    = photo.Height + BorderTop + BorderBottom;
+        float halfDiag = MathF.Sqrt(cardW * cardW + cardH * cardH) / 2f;
+        float margin   = halfDiag + 30f;
+
+        float cx = ClientSize.Width;
+        float cy = ClientSize.Height;
+
+        float targetX   = margin + _rng.NextSingle() * Math.Max(1f, cx - margin * 2f);
+        float targetY   = margin + _rng.NextSingle() * Math.Max(1f, cy - margin * 2f);
+        float targetRot = (_rng.NextSingle() - 0.5f) * 28f;
+
+        float startX, startY;
+        float extra = halfDiag + 60f;
+        switch (_rng.Next(4))
+        {
+            case 0:  startX = _rng.NextSingle() * cx; startY = -extra; break;          // top
+            case 1:  startX = cx + extra; startY = _rng.NextSingle() * cy; break;      // right
+            case 2:  startX = _rng.NextSingle() * cx; startY = cy + extra; break;      // bottom
+            default: startX = -extra; startY = _rng.NextSingle() * cy; break;          // left
+        }
+        float startRot = (_rng.NextSingle() - 0.5f) * 120f;
+
+        return new PhotoCard
+        {
+            Photo          = photo,
+            X              = startX,    Y              = startY,
+            Rotation       = startRot,  Scale          = 0.4f,
+            StartX         = startX,    StartY         = startY,
+            StartRotation  = startRot,
+            TargetX        = targetX,   TargetY        = targetY,
+            TargetRotation = targetRot,
+            LaunchTime     = DateTime.Now,
+            FlightDuration = 0.65 + _rng.NextDouble() * 0.5,
+            ZOrder         = z,
+        };
+    }
+
+    private void BeginClear()
+    {
+        if (_stage == Stage.Clearing) return;
+        _stage      = Stage.Clearing;
+        _clearStart = DateTime.Now;
+        _launchTimer.Stop();
+    }
+
+    private void Reset()
+    {
+        _cards.Clear();
+        _nextIdx = 0;
+        lock (_photos)
+        {
+            var shuffled = _photos.OrderBy(_ => _rng.Next()).ToList();
+            _photos.Clear();
+            _photos.AddRange(shuffled);
+        }
+        _stage = Stage.Running;
+        _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
+        _launchTimer.Start();
+        LaunchNext();
+    }
+
+    // ── Tick (UI thread, ~60 fps) ─────────────────────────────────────────────
+
+    private void OnTick(object? sender, EventArgs e)
+    {
+        var now = DateTime.Now;
+
+        if (_stage == Stage.Clearing)
+        {
+            float p = (float)((now - _clearStart).TotalSeconds / ClearSecs);
+            float a = Math.Max(0f, 1f - p);
+            foreach (var c in _cards) c.Alpha = a;
+            if (p >= 1f) Reset();
+            Invalidate();
+            return;
+        }
+
+        foreach (var card in _cards.Where(c => c.State == CardState.Flying))
+        {
+            float t = Math.Clamp((float)((now - card.LaunchTime).TotalSeconds / card.FlightDuration), 0f, 1f);
+            float posT = EaseOutExpo(t);
+            float rotT = EaseOutBack(t);
+
+            card.X        = Lerp(card.StartX,        card.TargetX,        posT);
+            card.Y        = Lerp(card.StartY,         card.TargetY,        posT);
+            card.Rotation = Lerp(card.StartRotation,  card.TargetRotation, rotT);
+            card.Scale    = Lerp(0.4f, 1f,                                 posT);
+
+            if (t >= 1f) card.State = CardState.Resting;
+        }
+
+        Invalidate();
+    }
+
+    // ── Rendering ─────────────────────────────────────────────────────────────
+
+    private void DrawCard(Graphics g, PhotoCard card)
+    {
+        if (card.Alpha <= 0.01f) return;
+
+        int pw = card.Photo.Width;
+        int ph = card.Photo.Height;
+
+        float cardW = pw + BorderSide * 2;
+        float cardH = ph + BorderTop + BorderBottom;
+
+        var saved = g.Save();
+        g.TranslateTransform(card.X, card.Y);
+        g.RotateTransform(card.Rotation);
+        g.ScaleTransform(card.Scale, card.Scale);
+
+        // Drop shadow
+        using (var sb = new SolidBrush(Color.FromArgb((int)(ShadowAlpha * card.Alpha), 0, 0, 0)))
+            g.FillRectangle(sb, -cardW / 2f + ShadowOff, -cardH / 2f + ShadowOff, cardW, cardH);
+
+        // Polaroid body — slightly warm white
+        using (var pb = new SolidBrush(Color.FromArgb((int)(255 * card.Alpha), 252, 250, 244)))
+            g.FillRectangle(pb, -cardW / 2f, -cardH / 2f, cardW, cardH);
+
+        // Photo centered within polaroid; the bottom border is larger (classic polaroid)
+        float photoX = -pw / 2f;
+        float photoY = -ph / 2f - (BorderBottom - BorderTop) / 2f;
+
+        if (card.Alpha < 0.99f)
+        {
+            var cm = new ColorMatrix { Matrix33 = card.Alpha };
+            using var ia = new ImageAttributes();
+            ia.SetColorMatrix(cm);
+            g.DrawImage(card.Photo,
+                new Rectangle((int)photoX, (int)photoY, pw, ph),
+                0, 0, pw, ph, GraphicsUnit.Pixel, ia);
+        }
+        else
+        {
+            g.DrawImage(card.Photo, photoX, photoY, pw, ph);
+        }
+
+        g.Restore(saved);
+    }
+
+    private void DrawMessage(Graphics g, string text)
+    {
+        using var font  = new Font("Segoe UI", 14f, FontStyle.Regular, GraphicsUnit.Point);
+        using var brush = new SolidBrush(Color.FromArgb(160, 255, 255, 255));
+        var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(text, font, brush, (RectangleF)ClientRectangle, sf);
+    }
+
+    // ── Easing helpers ────────────────────────────────────────────────────────
+
+    // Decelerates sharply toward the end — good for the "landing" position
+    private static float EaseOutExpo(float t) =>
+        t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t);
+
+    // Slight overshoot then settles — gives the rotation a satisfying spring snap
+    private static float EaseOutBack(float t)
+    {
+        const float c1 = 1.70158f, c3 = c1 + 1f;
+        return 1f + c3 * MathF.Pow(t - 1f, 3f) + c1 * MathF.Pow(t - 1f, 2f);
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
+}
