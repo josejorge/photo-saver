@@ -29,11 +29,15 @@ public sealed class ConfigForm : Form
     private readonly Label         _countLabel;
     private readonly RadioButton   _rbAll;
     private readonly RadioButton   _rbPrimary;
+    private readonly CheckBox      _chkRolling;
+    private readonly RadioButton   _rbPolaroid;
+    private readonly RadioButton   _rbThinBorder;
+    private readonly RadioButton   _rbNoBorder;
 
     public ConfigForm()
     {
         Text            = "Photo Screensaver — Settings";
-        ClientSize      = new Size(460, 450);
+        ClientSize      = new Size(460, 618);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox     = false;
         MinimizeBox     = false;
@@ -50,7 +54,7 @@ public sealed class ConfigForm : Form
         var content = new Panel
         {
             Location  = new Point(0, 74),
-            Size      = new Size(460, 300),
+            Size      = new Size(460, 468),
             BackColor = C_BG,
         };
 
@@ -132,10 +136,61 @@ public sealed class ConfigForm : Form
         content.Controls.Add(_rbAll);
         content.Controls.Add(_rbPrimary);
 
+        content.Controls.Add(Divider(22, 316, 418));
+
+        // Section: Display cycle (rolling mode)
+        content.Controls.Add(SectionLabel("DISPLAY CYCLE", 22, 332));
+        _chkRolling = new CheckBox
+        {
+            Text      = "Continuous — new photos replace the oldest card",
+            Location  = new Point(22, 350),
+            Size      = new Size(418, 19),
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        content.Controls.Add(_chkRolling);
+        content.Controls.Add(MutedLabel("Off: photos accumulate until the screen resets. On: endless rolling flow.", 24, 372));
+
+        content.Controls.Add(Divider(22, 396, 418));
+
+        // Section: Card border style
+        content.Controls.Add(SectionLabel("CARD BORDER", 22, 412));
+        _rbPolaroid = new RadioButton
+        {
+            Text      = "Polaroid — classic instant-photo look",
+            Location  = new Point(22, 430),
+            AutoSize  = true,
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        _rbThinBorder = new RadioButton
+        {
+            Text      = "Thin white border",
+            Location  = new Point(22, 450),
+            AutoSize  = true,
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        _rbNoBorder = new RadioButton
+        {
+            Text      = "No border — photo only",
+            Location  = new Point(22, 470),
+            AutoSize  = true,
+            ForeColor = C_TEXT,
+            BackColor = C_BG,
+            Font      = new Font("Segoe UI", 9.5f),
+        };
+        content.Controls.Add(_rbPolaroid);
+        content.Controls.Add(_rbThinBorder);
+        content.Controls.Add(_rbNoBorder);
+
         // ── Footer ───────────────────────────────────────────────────────────
         var footer = new Panel
         {
-            Location  = new Point(0, 374),
+            Location  = new Point(0, 542),
             Size      = new Size(460, 76),
             BackColor = C_FOOTER,
         };
@@ -207,6 +262,13 @@ public sealed class ConfigForm : Form
         _maxPhotosSpin.Value = Math.Clamp(AppSettings.MaxPhotosOnScreen,     1, 20);
         _rbPrimary.Checked   = AppSettings.MonitorDisplay == MonitorMode.Primary;
         _rbAll.Checked       = !_rbPrimary.Checked;
+        _chkRolling.Checked  = AppSettings.RollingMode;
+        (_rbPolaroid.Checked, _rbThinBorder.Checked, _rbNoBorder.Checked) = AppSettings.CardBorder switch
+        {
+            CardBorderStyle.Thin => (false, true,  false),
+            CardBorderStyle.None => (false, false, true),
+            _                    => (true,  false, false),
+        };
         RefreshCount(_folderBox.Text);
     }
 
@@ -216,6 +278,10 @@ public sealed class ConfigForm : Form
         AppSettings.LaunchIntervalSeconds = (int)_intervalSpin.Value;
         AppSettings.MaxPhotosOnScreen     = (int)_maxPhotosSpin.Value;
         AppSettings.MonitorDisplay        = _rbPrimary.Checked ? MonitorMode.Primary : MonitorMode.All;
+        AppSettings.RollingMode           = _chkRolling.Checked;
+        AppSettings.CardBorder            = _rbThinBorder.Checked ? CardBorderStyle.Thin
+                                          : _rbNoBorder.Checked   ? CardBorderStyle.None
+                                          :                         CardBorderStyle.Polaroid;
     }
 
     private void OnBrowse(object? s, EventArgs e)

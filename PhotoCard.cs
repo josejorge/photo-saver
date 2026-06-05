@@ -2,7 +2,7 @@ using SkiaSharp;
 
 namespace PhotoSaver;
 
-public enum CardState { Flying, Resting }
+public enum CardState { Flying, Resting, FadingOut }
 
 public sealed class PhotoCard
 {
@@ -28,6 +28,7 @@ public sealed class PhotoCard
     public DateTime LaunchTime     { get; init; }
     public double   FlightDuration { get; init; }
 
-    public int       ZOrder { get; init; }
-    public CardState State  { get; set; } = CardState.Flying;
+    public int       ZOrder        { get; init; }
+    public CardState State         { get; set; } = CardState.Flying;
+    public DateTime  FadeStartTime { get; set; } = DateTime.MinValue;
 }

@@ -17,10 +17,10 @@ public sealed class ScreenSaverForm : Form
     private const int WS_CHILD  = 0x40000000;
     #endregion
 
-    // Polaroid card layout
-    private const float BorderSide   = 14f;
-    private const float BorderTop    = 14f;
-    private const float BorderBottom = 52f;
+    // Polaroid card layout constants (used when border style = Polaroid)
+    private const float PolaroidBorderSide   = 14f;
+    private const float PolaroidBorderTop    = 14f;
+    private const float PolaroidBorderBottom = 52f;
     private const float MaxPhotoFrac = 0.38f;
     private const float ShadowOff    = 9f;
     private const byte  ShadowAlpha  = 90;
@@ -50,6 +50,10 @@ public sealed class ScreenSaverForm : Form
     private DateTime _startTime;
     private bool     _loadingComplete;
     private string?  _errorMessage;
+
+    // Cached at load time — settings don't change while the screensaver is running
+    private bool            _rollingMode;
+    private CardBorderStyle _borderStyle;
 
     private enum Stage { Loading, Running, Clearing }
     private Stage    _stage = Stage.Loading;
@@ -132,7 +136,9 @@ public sealed class ScreenSaverForm : Form
         }
 
         if (!_preview) Cursor.Hide();
-        _startTime = DateTime.Now;
+        _startTime    = DateTime.Now;
+        _rollingMode  = AppSettings.RollingMode;
+        _borderStyle  = AppSettings.CardBorder;
         _launchTimer.Interval = Math.Max(500, AppSettings.LaunchIntervalSeconds * 1000);
         _renderTimer.Start();
         _ = LoadPhotosAsync();
@@ -284,10 +290,13 @@ public sealed class ScreenSaverForm : Form
     {
         if (_stage != Stage.Running || _photos.Count == 0) return;
 
-        if (_cards.Count >= AppSettings.MaxPhotosOnScreen)
+        // Rolling mode: cycle back when photo list is exhausted
+        if (_rollingMode && _nextIdx >= _photos.Count)
         {
-            BeginClear();
-            return;
+            _nextIdx = 0;
+            var shuffled = _photos.OrderBy(_ => _rng.Next()).ToList();
+            _photos.Clear();
+            _photos.AddRange(shuffled);
         }
 
         if (_nextIdx >= _photos.Count)
@@ -296,14 +305,44 @@ public sealed class ScreenSaverForm : Form
             return;
         }
 
-        _cards.Add(MakeCard(_photos[_nextIdx], _nextIdx));
+        int active = _cards.Count(c => c.State != CardState.FadingOut);
+        if (active >= AppSettings.MaxPhotosOnScreen)
+        {
+            if (_rollingMode)
+            {
+                // Evict the oldest resting card; if all are still flying, wait for next tick
+                var oldest = _cards
+                    .Where(c => c.State == CardState.Resting)
+                    .OrderBy(c => c.ZOrder)
+                    .FirstOrDefault();
+                if (oldest == null) return;
+                oldest.State         = CardState.FadingOut;
+                oldest.FadeStartTime = DateTime.Now;
+            }
+            else
+            {
+                BeginClear();
+                return;
+            }
+        }
+
+        int nextZ = _cards.Count > 0 ? _cards.Max(c => c.ZOrder) + 1 : 0;
+        _cards.Add(MakeCard(_photos[_nextIdx], nextZ));
         _nextIdx++;
     }
 
+    private (float side, float top, float bottom) GetBorderDims() => _borderStyle switch
+    {
+        CardBorderStyle.Thin => (4f, 4f, 4f),
+        CardBorderStyle.None => (0f, 0f, 0f),
+        _                    => (PolaroidBorderSide, PolaroidBorderTop, PolaroidBorderBottom),
+    };
+
     private PhotoCard MakeCard(SKBitmap photo, int z)
     {
-        float cardW    = photo.Width  + BorderSide * 2;
-        float cardH    = photo.Height + BorderTop + BorderBottom;
+        var (bSide, bTop, bBottom) = GetBorderDims();
+        float cardW    = photo.Width  + bSide * 2;
+        float cardH    = photo.Height + bTop + bBottom;
         float halfDiag = MathF.Sqrt(cardW * cardW + cardH * cardH) / 2f;
         float margin   = halfDiag + 30f;
 
@@ -377,6 +416,18 @@ public sealed class ScreenSaverForm : Form
             return;
         }
 
+        // Fade-out individual cards (rolling mode evictions)
+        const double FadeOutSecs = 0.8;
+        for (int i = _cards.Count - 1; i >= 0; i--)
+        {
+            if (_cards[i].State == CardState.FadingOut)
+            {
+                float ft = (float)((now - _cards[i].FadeStartTime).TotalSeconds / FadeOutSecs);
+                _cards[i].Alpha = Math.Max(0f, 1f - ft);
+                if (ft >= 1f) _cards.RemoveAt(i);
+            }
+        }
+
         foreach (var card in _cards.Where(c => c.State == CardState.Flying))
         {
             float t    = Math.Clamp((float)((now - card.LaunchTime).TotalSeconds / card.FlightDuration), 0f, 1f);
@@ -425,14 +476,15 @@ public sealed class ScreenSaverForm : Form
             DrawCard(canvas, card);
     }
 
-    private static void DrawCard(SKCanvas canvas, PhotoCard card)
+    private void DrawCard(SKCanvas canvas, PhotoCard card)
     {
         if (card.Alpha <= 0.01f) return;
 
         int pw = card.Photo.Width;
         int ph = card.Photo.Height;
-        float cardW = pw + BorderSide * 2;
-        float cardH = ph + BorderTop + BorderBottom;
+        var (bSide, bTop, bBottom) = GetBorderDims();
+        float cardW = pw + bSide * 2;
+        float cardH = ph + bTop + bBottom;
         byte  alpha = (byte)(255 * card.Alpha);
 
         canvas.Save();
@@ -440,17 +492,23 @@ public sealed class ScreenSaverForm : Form
         canvas.RotateDegrees(card.Rotation);
         canvas.Scale(card.Scale);
 
-        // Drop shadow
+        // Drop shadow (always drawn — helps photo pop against dark background)
         using (var p = new SKPaint { Color = new SKColor(0, 0, 0, (byte)(ShadowAlpha * card.Alpha)) })
             canvas.DrawRect(-cardW / 2f + ShadowOff, -cardH / 2f + ShadowOff, cardW, cardH, p);
 
-        // Polaroid body — warm off-white
-        using (var p = new SKPaint { Color = new SKColor(252, 250, 244, alpha) })
+        // White border (skipped entirely in None mode)
+        if (_borderStyle != CardBorderStyle.None)
+        {
+            var borderColor = _borderStyle == CardBorderStyle.Thin
+                ? new SKColor(255, 255, 255, alpha)   // pure white, uniform thin border
+                : new SKColor(252, 250, 244, alpha);  // warm off-white polaroid body
+            using var p = new SKPaint { Color = borderColor };
             canvas.DrawRect(-cardW / 2f, -cardH / 2f, cardW, cardH, p);
+        }
 
-        // Photo — vertically offset to account for the asymmetric bottom margin
+        // Photo — offset centres the image within the (possibly asymmetric) border
         float photoX = -pw / 2f;
-        float photoY = -ph / 2f - (BorderBottom - BorderTop) / 2f;
+        float photoY = -ph / 2f - (bBottom - bTop) / 2f;
 
         using var photoPaint = new SKPaint
         {

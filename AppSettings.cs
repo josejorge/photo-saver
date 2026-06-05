@@ -2,7 +2,8 @@ using Microsoft.Win32;
 
 namespace PhotoSaver;
 
-public enum MonitorMode { All = 0, Primary = 1 }
+public enum MonitorMode     { All = 0, Primary = 1 }
+public enum CardBorderStyle { Polaroid = 0, Thin = 1, None = 2 }
 
 public static class AppSettings
 {
@@ -30,6 +31,18 @@ public static class AppSettings
     {
         get => (MonitorMode)GetInt("MonitorMode", 0);
         set => Set("MonitorMode", (int)value);
+    }
+
+    public static bool RollingMode
+    {
+        get => GetInt("RollingMode", 0) != 0;
+        set => Set("RollingMode", value ? 1 : 0);
+    }
+
+    public static CardBorderStyle CardBorder
+    {
+        get => (CardBorderStyle)GetInt("CardBorder", 0);
+        set => Set("CardBorder", (int)value);
     }
 
     private static string GetString(string name, string defaultValue)

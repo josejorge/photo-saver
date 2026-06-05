@@ -12,7 +12,9 @@ Each photo flies in from a random screen edge, tumbles gently through the air, a
 - **Smooth GPU animation** — powered by SkiaSharp + OpenGL (60 fps); rotation, scale, and position all eased via `EaseOutCubic` / `EaseOutSine`
 - **EXIF-aware loading** — portrait and rotated photos are corrected automatically; no upside-down surprises
 - **Multi-monitor support** — choose "All monitors" or "Primary only"; any input on any screen closes all of them cleanly
-- **Configurable** — photo folder, seconds between photos, max photos on screen, monitor mode
+- **Rolling / continuous mode** — new photos replace the oldest card with a smooth fade; no full-screen reset
+- **Configurable border** — full Polaroid frame, thin white border, or no border at all
+- **Configurable** — photo folder, interval, max photos, monitor mode, display cycle, border style
 - **Self-contained** — ships as a single `.scr` file with no external runtime requirement
 
 ---
@@ -78,6 +80,8 @@ Or click **Settings** in the Windows Screen Saver Settings dialog.
 | Seconds between photos | Pause before the next photo flies in | 3 s |
 | Max photos on screen | Cards accumulate until this limit, then the screen fades and resets | 8 |
 | Display monitors | All active monitors, or primary only | All |
+| Display cycle | Continuous (rolling) or batch reset | Batch |
+| Card border | Polaroid / Thin white / None | Polaroid |
 
 Settings are stored in the Windows registry under `HKCU\SOFTWARE\PhotoSaver`.
 

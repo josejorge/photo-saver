@@ -97,6 +97,8 @@ HKEY_CURRENT_USER\SOFTWARE\PhotoSaver
   LaunchInterval REG_DWORD (seconds between photos, default = 3)
   MaxPhotos      REG_DWORD (max cards on screen, default = 8)
   MonitorMode    REG_DWORD (0 = All monitors, 1 = Primary only)
+  RollingMode    REG_DWORD (0 = batch reset, 1 = continuous rolling)
+  CardBorder     REG_DWORD (0 = Polaroid, 1 = Thin white, 2 = None)
 ```
 
 ---
