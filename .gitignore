@@ -29,3 +29,11 @@ Thumbs.db
 desktop.ini
 .publish/PhotoSaver.exe
 ..publish/PhotoSaver.exe
+
+# --- added by security audit patch (2026-07-08) ---
+node_modules/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
